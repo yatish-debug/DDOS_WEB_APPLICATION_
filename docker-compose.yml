@@ -1,0 +1,116 @@
+version: "3.9"
+
+services:
+  openresty:
+    build:
+      context: ./openresty
+    container_name: openresty
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./openresty/nginx.conf:/usr/local/openresty/nginx/conf/nginx.conf:ro
+      - ./openresty/conf.d:/etc/nginx/conf.d:ro
+    depends_on:
+      - app
+      - redis
+    networks:
+      - ddosnet
+
+  app:
+    build:
+      context: ./app
+    container_name: app
+    environment:
+      - FLASK_RUN_HOST=0.0.0.0
+      - FLASK_ENV=production
+    expose:
+      - "8000"
+    networks:
+      - ddosnet
+
+  redis:
+    image: redis:7-alpine
+    container_name: redis
+    command: ["redis-server", "--appendonly", "yes"]
+    expose:
+      - "6379"
+    networks:
+      - ddosnet
+
+  nginx-exporter:
+    image: nginxinc/nginx-prometheus-exporter:0.11.0
+    container_name: nginx-exporter
+    command: ["-nginx.scrape-uri", "http://openresty:8080/stub_status"]
+    ports:
+      - "9113:9113"
+    depends_on:
+      - openresty
+    networks:
+      - ddosnet
+
+  prometheus:
+    image: prom/prometheus:v2.55.0
+    container_name: prometheus
+    command: ["--config.file=/etc/prometheus/prometheus.yml"]
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+    ports:
+      - "9090:9090"
+    depends_on:
+      - nginx-exporter
+      - app
+    networks:
+      - ddosnet
+
+  grafana:
+    image: grafana/grafana-oss:11.2.0
+    container_name: grafana
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+    volumes:
+      - ./grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+    networks:
+      - ddosnet
+
+  ddos-guardian:
+    build:
+      context: ./ddos-guardian
+    container_name: ddos-guardian
+    env_file:
+      - ./.env
+    environment:
+      - PROMETHEUS_URL=${PROMETHEUS_URL:-http://prometheus:9090}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
+      - BLOCK_TTL_SECONDS=${BLOCK_TTL_SECONDS:-900}
+      - ANOMALY_ZSCORE=${ANOMALY_ZSCORE:-6.0}
+      - HOT_ENDPOINT_SKEW=${HOT_ENDPOINT_SKEW:-0.6}
+      - PER_IP_RPS_LIMIT=${PER_IP_RPS_LIMIT:-50}
+    depends_on:
+      - prometheus
+      - redis
+    networks:
+      - ddosnet
+
+  k6:
+    image: grafana/k6:0.50.0
+    container_name: k6
+    volumes:
+      - ./k6:/scripts:ro
+    entrypoint: ["/bin/sh", "-lc"]
+    command: ["sleep infinity"]
+    depends_on:
+      - openresty
+    networks:
+      - ddosnet
+
+networks:
+  ddosnet:
+    driver: bridge
