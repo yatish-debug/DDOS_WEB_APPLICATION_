@@ -1,0 +1,20 @@
+groups:
+- name: ddos
+  rules:
+  - alert: L7RpsAnomaly
+    expr: (
+      sum(rate(app_http_requests_total[1m])) - avg_over_time(sum(rate(app_http_requests_total[1m]))[1h])
+    ) / stddev_over_time(sum(rate(app_http_requests_total[1m]))[1h]) > 6
+    for: 2m
+    labels: { severity: critical }
+    annotations:
+      summary: "RPS anomaly >6σ"
+      description: "Request rate deviates significantly from 1h baseline"
+
+  - alert: ErrorBudgetBurn
+    expr: (sum(rate(app_http_requests_total{status=~"5.."}[5m])) / sum(rate(app_http_requests_total[5m]))) > 0.05
+    for: 5m
+    labels: { severity: critical }
+    annotations:
+      summary: "SLO burn >5% errors"
+      description: "Error rate exceeded 5% over 5m"
